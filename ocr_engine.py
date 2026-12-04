@@ -72,7 +72,10 @@ class OCREngine:
                 det_limit_side_len=224,
             )
         except Exception:
-            return RapidOCR()
+            try:
+                return RapidOCR(use_angle_cls=False)
+            except Exception:
+                return RapidOCR()
         finally:
             if r_utils is not None and orig_so is not None:
                 r_utils.SessionOptions = orig_so

@@ -41,7 +41,7 @@ jobs:
         run: |
           python -m PyInstaller --clean --noconfirm saka_overlay.spec
 
-      - name: Prepare Writable User Files & ZIP Archive
+      - name: Prepare Writable User Files & 7z Archive (LZMA2)
         shell: pwsh
         run: |
           if (Test-Path "whitelist.csv") { Copy-Item "whitelist.csv" "dist\SAKA-Overlay\whitelist.csv" -Force }
@@ -51,14 +51,16 @@ jobs:
           } else {
             "word,datetime" | Out-File -FilePath "dist\SAKA-Overlay\kamus_custom.csv" -Encoding utf8
           }
-          if (Test-Path "dist\SAKA-Overlay-win64.zip") { Remove-Item "dist\SAKA-Overlay-win64.zip" -Force }
-          tar -a -c -f "dist\SAKA-Overlay-win64.zip" -C "dist" "SAKA-Overlay"
+          if (Test-Path "dist\SAKA-Overlay-win64.7z") { Remove-Item "dist\SAKA-Overlay-win64.7z" -Force }
+          Push-Location "dist"
+          7z a -t7z -mx=9 -ms=on "SAKA-Overlay-win64.7z" "SAKA-Overlay"
+          Pop-Location
 
       - name: Upload Artifact (for manual workflow_dispatch)
         uses: actions/upload-artifact@v4
         with:
           name: SAKA-Overlay-win64
-          path: dist/SAKA-Overlay-win64.zip
+          path: dist/SAKA-Overlay-win64.7z
 
       - name: Generate Commit Changelog
         if: startsWith(github.ref, 'refs/tags/v')
@@ -77,11 +79,11 @@ jobs:
             $header = "## Perubahan`n"
           }
           if (-not $commits) { $commits = "- Pembaruan rilis $curTag" }
-          ($header + ($commits -join "`n") + "`n`n## Cara Pakai`n1. Download & ekstrak ``SAKA-Overlay-win64.zip```n2. Jalankan ``SAKA-Overlay.exe``") | Out-File -FilePath "release_notes.md" -Encoding utf8
+          ($header + ($commits -join "`n") + "`n`n## Cara Pakai`n1. Download & ekstrak ``SAKA-Overlay-win64.7z```n2. Jalankan ``SAKA-Overlay.exe``") | Out-File -FilePath "release_notes.md" -Encoding utf8
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           body_path: release_notes.md
-          files: dist/SAKA-Overlay-win64.zip
+          files: dist/SAKA-Overlay-win64.7z

@@ -46,17 +46,37 @@ if exist "kamus_custom.csv" (
     echo word,datetime> "dist\SAKA-Overlay\kamus_custom.csv"
 )
 
-echo [*] Mengemas dist\SAKA-Overlay-win64.zip...
-if exist "dist\SAKA-Overlay-win64.zip" del /F /Q "dist\SAKA-Overlay-win64.zip"
-tar -a -c -f "dist\SAKA-Overlay-win64.zip" -C "dist" "SAKA-Overlay"
-if %ERRORLEVEL% NEQ 0 (
-    echo [X] Gagal membuat arsip ZIP!
-    pause
-    exit /b 1
-)
+set "SEVENZIP="
+where 7z >nul 2>&1 && set "SEVENZIP=7z"
+if not defined SEVENZIP if exist "C:\Program Files\7-Zip\7z.exe" set "SEVENZIP=C:\Program Files\7-Zip\7z.exe"
 
-echo.
-echo [OK] Build selesai:
-for %%I in ("dist\SAKA-Overlay-win64.zip") do echo     ZIP: %%~fI (%%~zI bytes)
+if defined SEVENZIP (
+    echo [*] Mengemas dist\SAKA-Overlay-win64.7z (LZMA2^)...
+    if exist "dist\SAKA-Overlay-win64.7z" del /F /Q "dist\SAKA-Overlay-win64.7z"
+    pushd dist
+    "%SEVENZIP%" a -t7z -mx=9 -ms=on "SAKA-Overlay-win64.7z" "SAKA-Overlay"
+    if errorlevel 1 (
+        popd
+        echo [X] Gagal membuat arsip 7z!
+        pause
+        exit /b 1
+    )
+    popd
+    echo.
+    echo [OK] Build selesai:
+    for %%I in ("dist\SAKA-Overlay-win64.7z") do echo     7Z : %%~fI (%%~zI bytes^)
+) else (
+    echo [*] 7-Zip tidak ditemukan, mengemas dist\SAKA-Overlay-win64.zip...
+    if exist "dist\SAKA-Overlay-win64.zip" del /F /Q "dist\SAKA-Overlay-win64.zip"
+    tar -a -c -f "dist\SAKA-Overlay-win64.zip" -C "dist" "SAKA-Overlay"
+    if %ERRORLEVEL% NEQ 0 (
+        echo [X] Gagal membuat arsip ZIP!
+        pause
+        exit /b 1
+    )
+    echo.
+    echo [OK] Build selesai:
+    for %%I in ("dist\SAKA-Overlay-win64.zip") do echo     ZIP: %%~fI (%%~zI bytes^)
+)
 echo     EXE: %~dp0dist\SAKA-Overlay\SAKA-Overlay.exe
 echo.
