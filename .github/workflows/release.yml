@@ -1,0 +1,66 @@
+name: Build & Release Portable Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build SAKA-Overlay Portable (.exe + .zip)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run Unit Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m unittest test_solver test_db_sync test_system_features -v
+
+      - name: Build Executable with PyInstaller
+        run: |
+          python -m PyInstaller --clean --noconfirm saka_overlay.spec
+
+      - name: Prepare Writable User Files & ZIP Archive
+        shell: pwsh
+        run: |
+          if (Test-Path "whitelist.csv") { Copy-Item "whitelist.csv" "dist\SAKA-Overlay\whitelist.csv" -Force }
+          if (Test-Path "blacklist.csv") { Copy-Item "blacklist.csv" "dist\SAKA-Overlay\blacklist.csv" -Force }
+          if (Test-Path "kamus_custom.csv") {
+            Copy-Item "kamus_custom.csv" "dist\SAKA-Overlay\kamus_custom.csv" -Force
+          } else {
+            "word,datetime" | Out-File -FilePath "dist\SAKA-Overlay\kamus_custom.csv" -Encoding utf8
+          }
+          if (Test-Path "dist\SAKA-Overlay-win64.zip") { Remove-Item "dist\SAKA-Overlay-win64.zip" -Force }
+          tar -a -c -f "dist\SAKA-Overlay-win64.zip" -C "dist" "SAKA-Overlay"
+
+      - name: Upload Artifact (for manual workflow_dispatch)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAKA-Overlay-win64
+          path: dist/SAKA-Overlay-win64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/SAKA-Overlay-win64.zip

@@ -10,9 +10,10 @@ datas = [
     ("kamus_kbbi.txt", "."),
     ("kamus_contek.txt", "."),
     ("config.default.json", "."),
-    ("sample/1", "sample/1"),
-    ("sample/2", "sample/2"),
 ]
+for _sample_sub in ("sample/1", "sample/2"):
+    if os.path.exists(_sample_sub):
+        datas.append((_sample_sub, _sample_sub))
 datas += collect_data_files("rapidocr_onnxruntime")
 
 excludes = [
