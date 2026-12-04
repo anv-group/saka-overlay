@@ -21,6 +21,10 @@ class OCREngine:
     def __init__(self, config=None):
         self.config = config or {}
         self._sct_local = threading.local()
+        try:
+            cv2.setNumThreads(1)
+        except Exception:
+            pass
         self.engine = self._create_rapidocr_engine() if HAS_RAPIDOCR else None
         self.templates = {}
         self.last_saved_time = 0
@@ -28,6 +32,7 @@ class OCREngine:
         self.last_frame_gray = None
         self._last_rapid_box_gray = None
         self._last_rapid_res = None
+        self._last_nobox_rapid_ts = 0.0
 
         app_dir = get_app_dir()
         self.unknown_dir = os.path.join(app_dir, "sample", "tidak_dikenali")
@@ -85,6 +90,7 @@ class OCREngine:
         self.last_frame_gray = None
         self._last_rapid_box_gray = None
         self._last_rapid_res = None
+        self._last_nobox_rapid_ts = 0.0
 
     def _init_templates(self):
         """Memuat template huruf terkalibrasi dari assets/ocr_templates.npz, atau membangun dari sample/1 & sample/2."""
@@ -375,16 +381,15 @@ class OCREngine:
             print(f"[!] Gagal menyimpan gambar: {e}")
             return None
 
-    def _run_rapidocr_robust(self, box):
+    def _run_rapidocr_robust(self, box, pads=(8, 0, 20)):
         """
         Menjalankan RapidOCR dengan multi-padding adaptif:
         - pad 8: Optimal untuk font Roblox (mencegah pemotongan huruf tepi seperti GOH, GAL)
         - pad 0: Direct crop (terbaik jika padding mengaburkan batas teks seperti OXO)
-        - pad 15: Margin sedang untuk variasi skala
         - pad 20: Margin lebar untuk kata kompak seperti DIH
         """
         best_res = None
-        for pad in [8, 0, 20]:
+        for pad in pads:
             if pad == 0:
                 target = box
             else:
@@ -447,9 +452,11 @@ class OCREngine:
 
         box = img_bgr
         box_gray = gray
+        has_white_box = False
         if best_c is not None:
             area = cv2.contourArea(best_c)
             if area > 300:
+                has_white_box = True
                 x, y, w, h = cv2.boundingRect(best_c)
                 y0, y1 = max(0, y + 1), min(img_bgr.shape[0], y + h - 1)
                 x0, x1 = max(0, x), min(img_bgr.shape[1], x + w)
@@ -564,7 +571,22 @@ class OCREngine:
                     cached["saved_path"] = None
                     return cached
 
-            text, conf = self._run_rapidocr_robust(box)
+            # Saat tidak ada kotak putih terdeteksi (mis. lobi / giliran lawan dengan latar 3D bergerak),
+            # batasi RapidOCR fallback ke 1 pass & cooldown 0.40s agar CPU low-end tidak 100%.
+            if not has_white_box and auto_save:
+                now_ts = time.monotonic()
+                if (now_ts - self._last_nobox_rapid_ts) < 0.40:
+                    return {
+                        "text": "",
+                        "confidence": 0.0,
+                        "is_low_confidence": False,
+                        "alternatives": [],
+                        "saved_path": None
+                    }
+                self._last_nobox_rapid_ts = now_ts
+
+            pads = (8, 0, 20) if has_white_box else (8,)
+            text, conf = self._run_rapidocr_robust(box, pads=pads)
             if text:
                 is_low = conf < 0.48
                 saved_path = self.auto_save_unknown(img_bgr, text, conf) if (auto_save and is_low) else None
