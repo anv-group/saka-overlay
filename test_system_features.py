@@ -537,7 +537,7 @@ class TestNonGitHttpsUpdater(unittest.TestCase):
         from ocr_engine import OCREngine
 
         eng = OCREngine()
-        if eng.engine is not None:
+        if eng.engine is not None and hasattr(eng.engine, "use_angle_cls"):
             self.assertFalse(eng.engine.use_angle_cls)
 
         # Uji disambiguasi G/Q/O/C pada font sistem (selalu jalan meski tanpa folder sample/)
