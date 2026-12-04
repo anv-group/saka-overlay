@@ -84,8 +84,22 @@ class OCREngine:
         self._last_rapid_res = None
 
     def _init_templates(self):
-        """Membangun template huruf dari folder sample/1 dan sample/2 serta font sistem"""
-        sample_dir = os.path.join(get_resource_dir(), "sample")
+        """Memuat template huruf terkalibrasi dari assets/ocr_templates.npz, atau membangun dari sample/1 & sample/2."""
+        res_dir = get_resource_dir()
+        cache_path = os.path.join(res_dir, "assets", "ocr_templates.npz")
+        if os.path.exists(cache_path):
+            try:
+                with np.load(cache_path, allow_pickle=False) as data:
+                    for ch in data.files:
+                        self.templates[str(ch).upper()] = data[ch]
+                if self.templates:
+                    self._build_template_matrix()
+                    return
+            except Exception as e:
+                print(f"[!] Gagal memuat cache template {cache_path}: {e}")
+                self.templates.clear()
+
+        sample_dir = os.path.join(res_dir, "sample")
 
         # 1. Muat dari sample/1 (A, F, G, I, K, L, M, N, O, P, Q, R, S, T, Y)
         p1 = os.path.join(sample_dir, "1")
