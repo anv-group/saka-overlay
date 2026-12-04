@@ -721,7 +721,8 @@ class GitUpdater:
     def restart_app(self):
         """Me-restart aplikasi saat ini."""
         try:
-            subprocess.Popen([sys.executable] + sys.argv, cwd=self.repo_dir)
+            args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+            subprocess.Popen([sys.executable] + args, cwd=self.repo_dir)
             os._exit(0)
         except Exception as e:
             print(f"[!] Gagal me-restart aplikasi: {e}")

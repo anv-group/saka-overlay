@@ -262,7 +262,21 @@ class QtMiniTickerBar(QFrame):
         """)
 
     def update_ticker(self, prefix: str, top_item: dict = None, is_manual: bool = False, two_tone: bool = True):
-        self._apply_theme(is_manual)
+        top_key = (
+            top_item.get("kata", ""),
+            top_item.get("tipe", ""),
+            top_item.get("suffix", ""),
+            top_item.get("color", ""),
+            top_item.get("deskripsi", ""),
+        ) if top_item else None
+        ticker_key = (prefix, top_key, bool(is_manual), bool(two_tone))
+        if getattr(self, "_last_ticker_key", None) == ticker_key:
+            return
+        self._last_ticker_key = ticker_key
+
+        if is_manual != self._is_manual or not hasattr(self, "_theme_initialized"):
+            self._theme_initialized = True
+            self._apply_theme(is_manual)
 
         # Background warna inverted untuk text di dalam badge
         bg_inverted = "#0b1520" if is_manual else "#180e10"

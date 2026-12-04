@@ -1,10 +1,31 @@
 import copy
 import json
 import os
+import sys
 import tempfile
 
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
-DEFAULT_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.default.json")
+
+def is_frozen() -> bool:
+    """Mengembalikan True jika aplikasi berjalan dari bundle executable (PyInstaller)."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_app_dir() -> str:
+    """Direktori writable aplikasi (sebelah .exe saat frozen, atau root repo saat dari source)."""
+    if is_frozen():
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def get_resource_dir() -> str:
+    """Direktori resource read-only (sys._MEIPASS saat frozen, atau root repo saat dari source)."""
+    if is_frozen():
+        return os.path.abspath(getattr(sys, "_MEIPASS", get_app_dir()))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+CONFIG_FILE = os.path.join(get_app_dir(), "config.json")
+DEFAULT_CONFIG_FILE = os.path.join(get_resource_dir(), "config.default.json")
 
 MODE_SYNC_KEYS = (
     "game_mode",

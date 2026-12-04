@@ -1,6 +1,7 @@
 import os
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtCore import Qt, QSize
+from config import get_resource_dir
 
 # Palet Warna Resmi Tactical Cyber Bamboo (sesuai DESIGN.md)
 THEME = {
@@ -35,7 +36,7 @@ THEME = {
     "text_dark": "#0a100b",      # Hitam pekat untuk teks di atas background neon
 }
 
-ICONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icons")
+ICONS_DIR = os.path.join(get_resource_dir(), "assets", "icons")
 _QICON_CACHE = {}
 
 def get_qicon(name: str, size: int = 18, color: str = None, angle: float = 0) -> QIcon:

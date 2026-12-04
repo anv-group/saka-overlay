@@ -21,7 +21,8 @@ from tab_views_qt import QtLiveTabView, QtTagsTabView, QtDictionaryTabView, QtSy
 
 from config import (
     load_config, save_config, DEFAULT_HOTKEYS,
-    MODE_SYNC_KEYS, extract_mode_state, load_txt_mode_state, save_txt_mode_state
+    MODE_SYNC_KEYS, extract_mode_state, load_txt_mode_state, save_txt_mode_state,
+    is_frozen, get_app_dir, get_resource_dir
 )
 from solver import SambungKataSolver
 from ocr_engine import OCREngine
@@ -41,15 +42,24 @@ class ScanWorker(QThread):
         self.ocr = ocr_engine
         self.get_interval_func = get_interval_func
         self.running = False
+        self._last_emitted_key = None
 
     def run(self):
         self.running = True
+        self._last_emitted_key = None
         while self.running:
             interval = self.get_interval_func()
             try:
                 data = self.ocr.scan_once()
-                self.result_ready.emit(data)
-            except Exception as e:
+                if isinstance(data, dict):
+                    text = str(data.get("text", "") or "").strip()
+                    conf_pct = int(float(data.get("confidence", 1.0)) * 100)
+                    is_low = bool(data.get("is_low_confidence", False))
+                    emit_key = (text, conf_pct, is_low)
+                    if emit_key != self._last_emitted_key:
+                        self._last_emitted_key = emit_key
+                        self.result_ready.emit(data)
+            except Exception:
                 pass
             time.sleep(interval)
 
@@ -65,7 +75,7 @@ class SingleInstanceGuard:
         if server_name:
             self.server_name = server_name
         else:
-            base = os.path.abspath(repo_dir or os.path.dirname(os.path.abspath(__file__))).lower()
+            base = os.path.abspath(repo_dir or get_app_dir()).lower()
             digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:10]
             self.server_name = f"saka-overlay-{digest}"
         self.server = None
@@ -147,7 +157,8 @@ class SambungKataQtApp(QMainWindow):
         self.setMinimumSize(380, 500)
 
         # 1. Load Backend Engines & Configuration
-        base_dir = os.path.dirname(os.path.abspath(__file__))
+        app_dir = get_app_dir()
+        res_dir = get_resource_dir()
         self.config = load_config()
         self.always_on_top = self.config.get("always_on_top", True)
 
@@ -157,7 +168,7 @@ class SambungKataQtApp(QMainWindow):
         self.setWindowFlags(flags)
 
         # Pasang Icon Window
-        ico_path = os.path.join(base_dir, "assets", "logo.ico")
+        ico_path = os.path.join(res_dir, "assets", "logo.ico")
         if os.path.exists(ico_path):
             self.setWindowIcon(QIcon(ico_path))
 
@@ -167,16 +178,16 @@ class SambungKataQtApp(QMainWindow):
 
         storage_mode = self.config.get("storage_mode", "txt")
         self.sync_manager = SupabaseSyncManager(
-            cache_path=os.path.join(base_dir, "db_cache.json"),
+            cache_path=os.path.join(app_dir, "db_cache.json"),
             parent=self
         )
         self.solver = SambungKataSolver(
-            dictionary_path=os.path.join(base_dir, "kamus_lengkap.txt"),
-            blacklist_path=os.path.join(base_dir, "blacklist.csv"),
-            whitelist_path=os.path.join(base_dir, "whitelist.csv"),
-            kbbi_path=os.path.join(base_dir, "kamus_kbbi.txt"),
-            contek_path=os.path.join(base_dir, "kamus_contek.txt"),
-            custom_dict_path=os.path.join(base_dir, "kamus_custom.csv"),
+            dictionary_path=os.path.join(res_dir, "kamus_lengkap.txt"),
+            blacklist_path=os.path.join(app_dir, "blacklist.csv"),
+            whitelist_path=os.path.join(app_dir, "whitelist.csv"),
+            kbbi_path=os.path.join(res_dir, "kamus_kbbi.txt"),
+            contek_path=os.path.join(res_dir, "kamus_contek.txt"),
+            custom_dict_path=os.path.join(app_dir, "kamus_custom.csv"),
             use_kbbi=self.config.get("use_kbbi", False),
             use_contek=self.config.get("use_contek", True),
             storage_mode=storage_mode,
@@ -193,7 +204,7 @@ class SambungKataQtApp(QMainWindow):
         self.solver.set_tier0_sort_mode(self.config.get("tier0_sort_mode", "default"))
 
         self.ocr = OCREngine(config=self.config)
-        self.updater = GitUpdater(repo_dir=base_dir)
+        self.updater = GitUpdater(repo_dir=app_dir)
 
         # State Variables
         self.last_detected_word = ""
@@ -213,7 +224,7 @@ class SambungKataQtApp(QMainWindow):
 
         # Custom Frameless Titlebar dengan Logo Horizontal
         self.dev_mode = self.config.get("dev_mode", False)
-        logo_path = os.path.join(base_dir, "assets", "logo_horizontal.png")
+        logo_path = os.path.join(res_dir, "assets", "logo_horizontal.png")
         self.title_bar = QtCustomTitleBar(self, logo_path, on_restart_func=self.restart_app)
         self.title_bar.set_dev_mode(self.dev_mode)
         self.title_bar.set_pinned(self.always_on_top)
@@ -335,9 +346,10 @@ class SambungKataQtApp(QMainWindow):
         self._bg_update_checked.connect(self._on_bg_update_checked)
         self._update_poll_timer = QTimer(self)
         self._update_poll_timer.timeout.connect(self.check_updates_background)
-        self._update_poll_timer.start(30 * 60 * 1000)
-        if self.config.get("auto_check_update_on_startup", True) and self.config.get("updater_mode", "prompt") != "disabled":
-            QTimer.singleShot(1500, self.check_updates_background)
+        if not is_frozen():
+            self._update_poll_timer.start(30 * 60 * 1000)
+            if self.config.get("auto_check_update_on_startup", True) and self.config.get("updater_mode", "prompt") != "disabled":
+                QTimer.singleShot(1500, self.check_updates_background)
 
     # --- Scanning & Vision Control ---
     def update_ticker_visibility(self):
@@ -354,7 +366,7 @@ class SambungKataQtApp(QMainWindow):
         if not self.is_scanning:
             self.is_scanning = True
             self.tab_live.set_scanning_state(True)
-            self.scan_worker.start()
+            self.scan_worker.start(QThread.LowPriority)
             self.update_ticker_visibility()
             self.show_toast("Live OCR Scanner dimulai")
         else:
@@ -368,6 +380,7 @@ class SambungKataQtApp(QMainWindow):
         text = res_data.get("text", "").strip()
         conf = res_data.get("confidence", 1.0)
         conf_pct = int(conf * 100)
+        prev_word = self.last_detected_word
         self.last_detected_word = text
         self.last_detected_conf = conf_pct
 
@@ -380,10 +393,8 @@ class SambungKataQtApp(QMainWindow):
             # Manual query selalu OVERPOWER OCR! Jangan timpa hasil rekomendasi.
             return
 
-        if text:
+        if text != prev_word:
             self.update_results(text, conf_pct)
-        else:
-            self.update_results("", conf_pct)
 
     def on_manual_search(self, query: str):
         q = "".join([c for c in query.upper() if c.isalpha()])
@@ -1756,6 +1767,8 @@ class SambungKataQtApp(QMainWindow):
 
     def check_updates_background(self):
         """Memeriksa update git di background thread hanya untuk branch yang dipilih."""
+        if is_frozen():
+            return
         if self._update_check_in_progress:
             return
         if not self.config.get("auto_check_update_on_startup", True):
@@ -1792,6 +1805,9 @@ class SambungKataQtApp(QMainWindow):
                 self.show_toast(f"Update baru di '{branch}' ({behind} commit). Cek tab SYSTEM.", 4500)
 
     def apply_detected_update(self, target_branch: str):
+        if is_frozen():
+            self.show_toast("Auto-update dinonaktifkan pada build rilis.")
+            return
         self.show_toast("Menerapkan pembaruan...")
         up_res = self.updater.apply_update(target_branch=target_branch)
         ok, msg = up_res if isinstance(up_res, tuple) else (bool(up_res.get("success")), up_res.get("message", ""))
@@ -1811,6 +1827,9 @@ class SambungKataQtApp(QMainWindow):
             QMessageBox.critical(self, "Gagal Update", msg or "Error")
 
     def check_updates(self):
+        if is_frozen():
+            self.show_toast("Auto-update dinonaktifkan pada build rilis.")
+            return
         curr_branch = self.updater.get_current_branch()
         target_branch = getattr(self.tab_system, "combo_branch", None)
         tb = target_branch.currentText().strip() if target_branch else curr_branch

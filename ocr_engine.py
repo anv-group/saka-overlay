@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import mss
 from PIL import Image, ImageDraw, ImageFont
+from config import get_app_dir, get_resource_dir
 
 # Coba import rapidocr
 try:
@@ -15,27 +16,23 @@ try:
 except ImportError:
     HAS_RAPIDOCR = False
 
-# Coba import winocr sebagai fallback
-try:
-    import winocr
-    HAS_WINOCR = True
-except ImportError:
-    HAS_WINOCR = False
-
 
 class OCREngine:
     def __init__(self, config=None):
         self.config = config or {}
         self._sct_local = threading.local()
-        self.engine = RapidOCR(params={'Global': {'use_angle_cls': False}}) if HAS_RAPIDOCR else None
+        self.engine = self._create_rapidocr_engine() if HAS_RAPIDOCR else None
         self.templates = {}
         self.last_saved_time = 0
         self.last_saved_hash = None
+        self.last_frame_gray = None
+        self._last_rapid_box_gray = None
+        self._last_rapid_res = None
 
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        self.unknown_dir = os.path.join(base_dir, "sample", "tidak_dikenali")
+        app_dir = get_app_dir()
+        self.unknown_dir = os.path.join(app_dir, "sample", "tidak_dikenali")
         os.makedirs(self.unknown_dir, exist_ok=True)
-        self.kurang_tepat_dir = os.path.join(base_dir, "sample", "kurang_tepat")
+        self.kurang_tepat_dir = os.path.join(app_dir, "sample", "kurang_tepat")
         os.makedirs(self.kurang_tepat_dir, exist_ok=True)
 
         self.last_captured_image = None
@@ -43,14 +40,52 @@ class OCREngine:
 
         self._init_templates()
 
+    @staticmethod
+    def _create_rapidocr_engine():
+        """Inisialisasi RapidOCR ringan (tanpa Cls, resolusi Det ringkas, thread dibatasi agar CPU 2-core tidak lag)."""
+        r_utils = None
+        orig_so = None
+        try:
+            import rapidocr_onnxruntime.utils as r_utils
+            orig_so = r_utils.SessionOptions
+            cpu_threads = max(1, min(2, os.cpu_count() or 2))
+
+            def _tuned_session_options():
+                so = orig_so()
+                so.intra_op_num_threads = cpu_threads
+                so.inter_op_num_threads = 1
+                try:
+                    so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                except Exception:
+                    pass
+                return so
+
+            r_utils.SessionOptions = _tuned_session_options
+        except Exception:
+            r_utils = None
+            orig_so = None
+
+        try:
+            return RapidOCR(
+                use_angle_cls=False,
+                det_model_path=None,
+                det_limit_side_len=224,
+            )
+        except Exception:
+            return RapidOCR()
+        finally:
+            if r_utils is not None and orig_so is not None:
+                r_utils.SessionOptions = orig_so
+
     def update_config(self, config):
         self.config = config
         self.last_frame_gray = None
+        self._last_rapid_box_gray = None
+        self._last_rapid_res = None
 
     def _init_templates(self):
         """Membangun template huruf dari folder sample/1 dan sample/2 serta font sistem"""
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        sample_dir = os.path.join(base_dir, "sample")
+        sample_dir = os.path.join(get_resource_dir(), "sample")
 
         # 1. Muat dari sample/1 (A, F, G, I, K, L, M, N, O, P, Q, R, S, T, Y)
         p1 = os.path.join(sample_dir, "1")
@@ -177,8 +212,8 @@ class OCREngine:
         (best_char, confidence_score, alternatives_list)
         """
         h_c, w_c = crop.shape
-        # Huruf 'I' di font Roblox adalah garis lurus tipis (lebar <= 12px atau rasio <= 0.36)
-        if orig_w <= 12 or (h_c >= 20 and (orig_w / h_c) <= 0.36):
+        # Huruf 'I' di font Roblox adalah garis lurus tipis (rasio lebar/tinggi <= 0.42)
+        if h_c >= 10 and (orig_w / max(1, h_c)) <= 0.42:
             return "I", 0.99, []
 
         norm_img = cv2.resize(crop, (28, 28), interpolation=cv2.INTER_AREA)
@@ -237,29 +272,28 @@ class OCREngine:
             if top_center < 80:
                 best_ch = "U"
 
-        # 2. Pembeda G vs C vs O:
-        # Huruf G dan C keduanya terbuka di kanan atas (ur_mean < 110)
-        # Huruf G memiliki tiang/stem vertikal tebal di kanan bawah (x > 70%, y: 45%-75%) dengan densitas tinggi (> 90)
-        # Huruf C TIDAK memiliki tiang di kanan (densitas < 60)
-        if best_ch in ["O", "G", "C"] or "G" in alternatives or "C" in alternatives:
-            h, w = crop.shape
-            ur_mean = crop[int(h*0.15):int(h*0.45), int(w*0.75):].mean()
-            r_stem = crop[int(h*0.45):int(h*0.75), int(w*0.70):].mean()
-            if ur_mean < 110:  # Kanan atas terbuka
-                if r_stem < 60:
+        # 2 & 3. Pembeda G vs C vs O vs Q (grid 28x28 scale-invariant agar tahan perbedaan resolusi 768p/1080p)
+        if best_ch in ["O", "G", "C", "Q"]:
+            ur_gap = float(norm_img[8:13, 20:].mean())
+            r_stem = float(norm_img[13:21, 20:].mean())
+            br_tail = float(norm_img[23:28, 19:28].mean())
+            bl_low = float(norm_img[24:28, 2:11].mean())
+
+            if ur_gap < 115.0:
+                # Kanan atas terbuka -> pasti G atau C, tidak boleh tertimpa menjadi O atau Q
+                if r_stem < 75.0:
                     best_ch = "C"
                     best_score = max(best_score, 0.94)
-                elif r_stem > 90:
+                else:
                     best_ch = "G"
                     best_score = max(best_score, 0.94)
-
-        # 3. Pembeda Q vs O: Huruf Q memiliki ekor di kanan bawah (tail density tinggi atau rasio tinggi >= 1.15)
-        if best_ch in ["O", "Q"] or "Q" in alternatives:
-            h, w = crop.shape
-            tail = crop[int(h*0.80):, int(w*0.70):]
-            if tail.mean() > 115 or (h >= 41 and (h / max(1, w)) >= 1.15):
-                best_ch = "Q"
-                best_score = max(best_score, 0.92)
+            else:
+                # Kanan atas tertutup -> O atau Q
+                if br_tail > 120.0 or (h_c >= 41 and (h_c / max(1, w_c)) >= 1.15) or (bl_low < 45.0 and br_tail > 105.0):
+                    best_ch = "Q"
+                    best_score = max(best_score, 0.92)
+                elif best_ch == "Q" and br_tail < 110.0 and bl_low > 85.0:
+                    best_ch = "O"
 
         # 4. Pembeda W vs U (scale-invariant): U berongga di tengah & melengkung di bawah; W punya puncak tengah & rasio lebar >= 1.02
         if best_ch in ["U", "W"]:
@@ -372,8 +406,8 @@ class OCREngine:
         cnts, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         
         best_c = max(cnts, key=cv2.contourArea) if cnts else None
-        # Jika tidak ada kotak putih sama sekali dan area gelap (< 75), hindari menjalankan RapidOCR 4x
-        if best_c is None and int(gray.max()) < 75:
+        # Jika tidak ada kotak putih sama sekali dan area gelap/seragam, hindari menjalankan RapidOCR
+        if best_c is None and (int(gray.max()) < 75 or float(gray.std()) < 16.0):
             return {
                 "text": "",
                 "confidence": 0.0,
@@ -382,16 +416,16 @@ class OCREngine:
                 "saved_path": None
             }
 
-        # Jika kotak terpotong (bh < 44) karena gradient/shading atas tombol Roblox
+        # Jika kotak terpotong (bh < 44 dan < 58% tinggi ROI) karena gradient/shading atas tombol Roblox
         if best_c is not None:
             bx, by, bw, bh = cv2.boundingRect(best_c)
-            if bh < 44:
+            if bh < 44 and bh < int(img_bgr.shape[0] * 0.58):
                 _, thresh_low = cv2.threshold(gray, 145, 255, cv2.THRESH_BINARY)
                 cnts_low, _ = cv2.findContours(thresh_low, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 if cnts_low:
                     best_low = max(cnts_low, key=cv2.contourArea)
                     lx, ly, lw, lh = cv2.boundingRect(best_low)
-                    if lh > bh:
+                    if lh > bh and lw <= max(int(bw * 1.35), bw + 12) and lh <= int(img_bgr.shape[0] * 0.95):
                         best_c = best_low
 
         box = img_bgr
@@ -501,17 +535,41 @@ class OCREngine:
 
         # Kasus 3 huruf atau huruf menempel / kotak lebar: Gunakan RapidOCR multi-padding
         if self.engine:
+            if (
+                self._last_rapid_box_gray is not None
+                and self._last_rapid_res is not None
+                and self._last_rapid_box_gray.shape == box_gray.shape
+            ):
+                bdiff = cv2.absdiff(box_gray, self._last_rapid_box_gray)
+                _, bdiff_bin = cv2.threshold(bdiff, 25, 255, cv2.THRESH_BINARY)
+                if cv2.countNonZero(bdiff_bin) < 8:
+                    cached = dict(self._last_rapid_res)
+                    cached["saved_path"] = None
+                    return cached
+
             text, conf = self._run_rapidocr_robust(box)
             if text:
                 is_low = conf < 0.48
                 saved_path = self.auto_save_unknown(img_bgr, text, conf) if (auto_save and is_low) else None
-                return {
+                res = {
                     "text": text,
                     "confidence": conf,
                     "is_low_confidence": is_low,
                     "alternatives": [],
                     "saved_path": saved_path
                 }
+                self._last_rapid_box_gray = box_gray.copy()
+                self._last_rapid_res = dict(res)
+                return res
+
+            self._last_rapid_box_gray = box_gray.copy()
+            self._last_rapid_res = {
+                "text": "",
+                "confidence": 0.0,
+                "is_low_confidence": True,
+                "alternatives": [],
+                "saved_path": None
+            }
 
         # Fallback jika OCR kosong
         saved_path = self.auto_save_unknown(img_bgr, "EMPTY", 0.0) if auto_save else None

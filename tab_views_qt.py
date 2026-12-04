@@ -10,6 +10,7 @@ from PySide6.QtGui import QDrag, QPixmap, QKeySequence, QShortcut
 from PySide6.QtCore import Qt, Signal, QTimer, QPoint, QMimeData, QEvent
 from qt_theme import THEME, get_qicon, get_badge_qicon, get_ban_qicon
 from qt_components import QtSubTabStrip, QtSegmentedPills
+from config import get_app_dir, is_frozen
 
 
 def format_word_datetime(iso_str: str) -> tuple[str, str]:
@@ -64,6 +65,9 @@ class QtWordCardWidget(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.word = ""
+        self._last_word_key = None
+        self._last_wl_state = None
+        self._last_badge_key = None
         self.setObjectName("WordCard")
         self.setFixedHeight(34)
         self.setCursor(Qt.ArrowCursor)
@@ -143,36 +147,49 @@ class QtWordCardWidget(QFrame):
         self.word = item.get("kata", "").upper()
         tipe = item.get("tipe", "NORMAL")
         deskripsi = item.get("deskripsi", "")
-        is_wl = item.get("is_whitelisted", False)
+        is_wl = bool(item.get("is_whitelisted", False))
 
         # Format Two-Tone Text jika diaktifkan: redupkan awalan, terangkan sisa huruf
-        if two_tone and prefix_upper and self.word.startswith(prefix_upper):
-            p_len = len(prefix_upper)
-            p_part = self.word[:p_len]
-            rest_part = self.word[p_len:]
-            self.lbl_word.setText(
-                f"<span style='color: {THEME['text_muted']}; font-weight: 500;'>{p_part}</span>"
-                f"<span style='color: {THEME['text_primary']}; font-weight: bold;'>{rest_part}</span>"
-            )
-        else:
-            self.lbl_word.setText(self.word)
+        use_two_tone = bool(two_tone and prefix_upper and self.word.startswith(prefix_upper))
+        word_key = (self.word, prefix_upper if use_two_tone else "", use_two_tone)
+        if word_key != self._last_word_key:
+            self._last_word_key = word_key
+            if use_two_tone:
+                p_len = len(prefix_upper)
+                p_part = self.word[:p_len]
+                rest_part = self.word[p_len:]
+                self.lbl_word.setText(
+                    f"<span style='color: {THEME['text_muted']}; font-weight: 500;'>{p_part}</span>"
+                    f"<span style='color: {THEME['text_primary']}; font-weight: bold;'>{rest_part}</span>"
+                )
+            else:
+                self.lbl_word.setText(self.word)
 
-        if is_wl:
-            self.btn_star.setIcon(get_qicon("star_filled", size=14, color=THEME["warning"]))
-            self.btn_star.setToolTip("Terdaftar di Whitelist (Klik untuk hapus)")
-        else:
-            self.btn_star.setIcon(get_qicon("star", size=14, color=THEME["text_muted"]))
-            self.btn_star.setToolTip("Tambah ke Whitelist")
+        if is_wl != self._last_wl_state:
+            self._last_wl_state = is_wl
+            if is_wl:
+                self.btn_star.setIcon(get_qicon("star_filled", size=14, color=THEME["warning"]))
+                self.btn_star.setToolTip("Terdaftar di Whitelist (Klik untuk hapus)")
+            else:
+                self.btn_star.setIcon(get_qicon("star", size=14, color=THEME["text_muted"]))
+                self.btn_star.setToolTip("Tambah ke Whitelist")
 
         if tipe == "CUSTOM_TRAP":
             sfx = item.get("suffix", "").upper()
             bg = item.get("color", THEME["primary"])
-            self.badge_tier.setText(sfx)
-            self.badge_tier.setStyleSheet(f"background-color: {bg}; color: {THEME['text_dark']}; font-size: 10px; font-weight: bold; padding: 2px 7px; border-radius: 3px; border: none;")
+            badge_key = ("CUSTOM_TRAP", sfx, bg)
+            if badge_key != self._last_badge_key:
+                self._last_badge_key = badge_key
+                self.badge_tier.setText(sfx)
+                self.badge_tier.setStyleSheet(f"background-color: {bg}; color: {THEME['text_dark']}; font-size: 10px; font-weight: bold; padding: 2px 7px; border-radius: 3px; border: none;")
         else:
-            self.badge_tier.setText("Santai" if deskripsi == "Kata Santai" else "Normal")
-            bg = "#a6e3a1" if deskripsi == "Kata Santai" else THEME["border_focus"]
-            self.badge_tier.setStyleSheet(f"background-color: {bg}; color: {THEME['text_primary']}; font-size: 10px; font-weight: 500; padding: 2px 7px; border-radius: 3px; border: none;")
+            is_santai = (deskripsi == "Kata Santai")
+            badge_key = ("BIASA", is_santai)
+            if badge_key != self._last_badge_key:
+                self._last_badge_key = badge_key
+                self.badge_tier.setText("Santai" if is_santai else "Normal")
+                bg = "#a6e3a1" if is_santai else THEME["border_focus"]
+                self.badge_tier.setStyleSheet(f"background-color: {bg}; color: {THEME['text_primary']}; font-size: 10px; font-weight: 500; padding: 2px 7px; border-radius: 3px; border: none;")
 
 
 # --- Tab 1: LIVE Tab View ---
@@ -528,13 +545,27 @@ class QtLiveTabView(QWidget):
         self.two_tone_enabled = enabled
 
     def update_ocr_display(self, prefix: str, conf_pct: int):
-        self.lbl_prefix.setText(prefix if prefix else "-")
+        ocr_key = (prefix, conf_pct)
+        if getattr(self, "_last_ocr_display_key", None) == ocr_key:
+            return
+        self._last_ocr_display_key = ocr_key
+
+        if getattr(self, "_last_ocr_prefix", None) != prefix:
+            self._last_ocr_prefix = prefix
+            self.lbl_prefix.setText(prefix if prefix else "-")
+
+        has_text = bool(prefix)
         if prefix:
             self.lbl_conf.setText(f"Akurasi: {conf_pct}%")
-            self.lbl_conf.setStyleSheet(f"color: {THEME['primary']}; font-size: 11px; font-weight: bold; border: none;")
         else:
             self.lbl_conf.setText("OCR Standby")
-            self.lbl_conf.setStyleSheet(f"color: {THEME['text_secondary']}; font-size: 11px; border: none;")
+
+        if getattr(self, "_last_ocr_has_text", None) != has_text:
+            self._last_ocr_has_text = has_text
+            if has_text:
+                self.lbl_conf.setStyleSheet(f"color: {THEME['primary']}; font-size: 11px; font-weight: bold; border: none;")
+            else:
+                self.lbl_conf.setStyleSheet(f"color: {THEME['text_secondary']}; font-size: 11px; border: none;")
 
     def set_manual_override_active(self, active: bool):
         if active:
@@ -604,28 +635,36 @@ class QtLiveTabView(QWidget):
         self.tag_bar_layout.addStretch(1)
 
     def update_results(self, prefix: str, words: list, conf_pct: int = 100):
-        if not words:
-            self.lbl_empty.setText(f"Tidak ada rekomendasi kata berawalan '{prefix}'.")
-            self.lbl_empty.show()
-            for c in self.word_card_widgets:
-                c.hide()
-            return
+        self.cards_container.setUpdatesEnabled(False)
+        try:
+            if not words:
+                self.lbl_empty.setText(f"Tidak ada rekomendasi kata berawalan '{prefix}'.")
+                self.lbl_empty.show()
+                for c in self.word_card_widgets:
+                    if c.isVisible():
+                        c.hide()
+                return
 
-        self.lbl_empty.hide()
+            self.lbl_empty.hide()
 
-        while len(self.word_card_widgets) < len(words):
-            card = QtWordCardWidget()
-            card.toggle_whitelist.connect(self.app.on_toggle_whitelist)
-            card.block_word.connect(self.app.on_block_word)
-            self.cards_layout.addWidget(card)
-            self.word_card_widgets.append(card)
+            while len(self.word_card_widgets) < len(words):
+                card = QtWordCardWidget()
+                card.toggle_whitelist.connect(self.app.on_toggle_whitelist)
+                card.block_word.connect(self.app.on_block_word)
+                self.cards_layout.addWidget(card)
+                self.word_card_widgets.append(card)
 
-        for i, card in enumerate(self.word_card_widgets):
-            if i < len(words):
-                card.update_data(words[i], prefix_upper=prefix.upper(), two_tone=self.two_tone_enabled)
-                card.show()
-            else:
-                card.hide()
+            prefix_upper = prefix.upper()
+            for i, card in enumerate(self.word_card_widgets):
+                if i < len(words):
+                    card.update_data(words[i], prefix_upper=prefix_upper, two_tone=self.two_tone_enabled)
+                    if not card.isVisible():
+                        card.show()
+                else:
+                    if card.isVisible():
+                        card.hide()
+        finally:
+            self.cards_container.setUpdatesEnabled(True)
 
 
 # --- Quick 1-Input Add Dialog (Fast Whitelist / Blocklist / Kamus) ---
@@ -2879,7 +2918,7 @@ class QtKoreksiDialog(QDialog):
             }}
         """)
 
-        base_dir = os.path.dirname(os.path.abspath(__file__))
+        base_dir = get_app_dir()
         self.kurang_tepat_dir = os.path.join(base_dir, "sample", "kurang_tepat")
         self.unknown_dir = os.path.join(base_dir, "sample", "tidak_dikenali")
 
@@ -4518,6 +4557,33 @@ class QtSystemTabView(QWidget):
         """)
         self.btn_check_update.clicked.connect(self.app.check_updates)
         git_layout.addWidget(self.btn_check_update)
+
+        if is_frozen():
+            git_box.hide()
+            rel_box = QFrame()
+            rel_box.setObjectName("RelBox")
+            rel_box.setStyleSheet(f"""
+                #RelBox {{
+                    background-color: {THEME['bg_card']};
+                    border: 1px solid {THEME['border']};
+                    border-radius: 6px;
+                }}
+                #RelBox QLabel {{
+                    border: none;
+                    background: transparent;
+                }}
+            """)
+            rel_l = QVBoxLayout(rel_box)
+            rel_l.setContentsMargins(12, 10, 12, 10)
+            rel_l.setSpacing(4)
+            lbl_rel_t = QLabel("VERSI RILIS")
+            lbl_rel_t.setStyleSheet(f"color: {THEME['primary']}; font-weight: bold; font-size: 11px;")
+            lbl_rel_d = QLabel("Mode Rilis Portabel (.exe) — Auto-update dinonaktifkan.")
+            lbl_rel_d.setWordWrap(True)
+            lbl_rel_d.setStyleSheet(f"color: {THEME['text_secondary']}; font-size: 11px;")
+            rel_l.addWidget(lbl_rel_t)
+            rel_l.addWidget(lbl_rel_d)
+            layout.addWidget(rel_box)
 
         layout.addWidget(git_box)
         layout.addStretch(1)

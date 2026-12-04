@@ -3,6 +3,7 @@ import csv
 from datetime import datetime, timezone
 import os
 import re
+from config import get_app_dir, get_resource_dir
 
 class SambungKataSolver:
     def __init__(
@@ -18,13 +19,14 @@ class SambungKataSolver:
         storage_mode="txt",
         db_mutation_callback=None
     ):
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        self.dictionary_path = os.path.join(base_dir, dictionary_path) if not os.path.isabs(dictionary_path) else dictionary_path
-        self.blacklist_path = os.path.join(base_dir, blacklist_path) if not os.path.isabs(blacklist_path) else blacklist_path
-        self.whitelist_path = os.path.join(base_dir, whitelist_path) if not os.path.isabs(whitelist_path) else whitelist_path
-        self.kbbi_path = os.path.join(base_dir, kbbi_path) if not os.path.isabs(kbbi_path) else kbbi_path
-        self.contek_path = os.path.join(base_dir, contek_path) if not os.path.isabs(contek_path) else contek_path
-        self.custom_dict_path = os.path.join(base_dir, custom_dict_path) if not os.path.isabs(custom_dict_path) else custom_dict_path
+        app_dir = get_app_dir()
+        res_dir = get_resource_dir()
+        self.dictionary_path = os.path.join(res_dir, dictionary_path) if not os.path.isabs(dictionary_path) else dictionary_path
+        self.blacklist_path = os.path.join(app_dir, blacklist_path) if not os.path.isabs(blacklist_path) else blacklist_path
+        self.whitelist_path = os.path.join(app_dir, whitelist_path) if not os.path.isabs(whitelist_path) else whitelist_path
+        self.kbbi_path = os.path.join(res_dir, kbbi_path) if not os.path.isabs(kbbi_path) else kbbi_path
+        self.contek_path = os.path.join(res_dir, contek_path) if not os.path.isabs(contek_path) else contek_path
+        self.custom_dict_path = os.path.join(app_dir, custom_dict_path) if not os.path.isabs(custom_dict_path) else custom_dict_path
         
         self.use_kbbi = use_kbbi
         self.use_contek = use_contek
@@ -894,18 +896,26 @@ class SambungKataSolver:
         if not prefix:
             return []
 
-        # Ambil kandidat dari index 1 huruf pertama
+        # Ambil kandidat dari index 1 huruf pertama (sliced via bisect jika prefix >= 2 huruf)
         initial = prefix[0]
         pool = self.words_by_initial.get(initial, [])
         if not pool:
             return []
 
-        # Filter kata yang diawali oleh prefix dan tidak ada di blacklist
-        candidates = [w for w in pool if w.startswith(prefix) and w not in self.blacklisted_words]
+        if len(prefix) >= 2:
+            lo = bisect.bisect_left(pool, prefix)
+            hi_prefix = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+            hi = bisect.bisect_left(pool, hi_prefix, lo)
+            sub_pool = pool[lo:hi]
+        else:
+            sub_pool = pool
 
-        # Jika prefix lebih pendek dari 3 huruf, hindari kata yang sama persis dengan prefix
+        blacklisted = self.blacklisted_words
         if len(prefix) <= 2:
-            candidates = [w for w in candidates if len(w) > len(prefix)]
+            plen = len(prefix)
+            candidates = [w for w in sub_pool if len(w) > plen and w not in blacklisted]
+        else:
+            candidates = [w for w in sub_pool if w not in blacklisted]
 
         if not candidates:
             return []
@@ -946,6 +956,7 @@ class SambungKataSolver:
             # Pada mode tag_order, utamakan tag dengan posisi teratas (tag_index lebih kecil)
             match_rules = sorted(active_custom, key=lambda c: (c.get("tag_index", 0), -len(c.get("suffix", ""))))
 
+        rule_pairs = [(rule["suffix"], rule) for rule in match_rules if rule.get("suffix")]
         vowels = set("aiueo")
         jebakan_custom = []
         kata_biasa = []
@@ -959,9 +970,8 @@ class SambungKataSolver:
                     continue
 
                 matched_rule = None
-                for rule in match_rules:
-                    sfx = rule.get("suffix", "").lower()
-                    if sfx and w.endswith(sfx):
+                for sfx, rule in rule_pairs:
+                    if w.endswith(sfx):
                         matched_rule = rule
                         break
 
@@ -976,9 +986,8 @@ class SambungKataSolver:
                     continue
 
                 matched_rule = None
-                for rule in match_rules:
-                    sfx = rule.get("suffix", "").lower()
-                    if sfx and w.endswith(sfx):
+                for sfx, rule in rule_pairs:
+                    if w.endswith(sfx):
                         matched_rule = rule
                         break
 
@@ -988,8 +997,10 @@ class SambungKataSolver:
                     kata_biasa.append(w)
 
         # Urutkan kata per tier
+        wl_set = self.whitelisted_words
+
         def sort_key(w):
-            is_wl = 0 if w in self.whitelisted_words else 1
+            is_wl = 0 if w in wl_set else 1
             l = len(w)
             if 4 <= l <= 7:
                 prio = 0
@@ -1004,7 +1015,7 @@ class SambungKataSolver:
         if effective_sort_mode == "tag_order":
             def sort_key_custom(item):
                 w, rule = item
-                is_wl = 0 if w in self.whitelisted_words else 1
+                is_wl = 0 if w in wl_set else 1
                 tag_prio = rule.get("tag_index", 0)
                 l = len(w)
                 if 4 <= l <= 7:
@@ -1021,7 +1032,7 @@ class SambungKataSolver:
             # Mode Default: Urutkan berdasarkan Whitelist -> Panjang 4-7, 3, 8, >8 -> Urutan Abjad Kamus (Stable Sort)
             def sort_key_custom(item):
                 w, rule = item
-                is_wl = 0 if w in self.whitelisted_words else 1
+                is_wl = 0 if w in wl_set else 1
                 l = len(w)
                 if 4 <= l <= 7:
                     prio = 0
@@ -1033,44 +1044,37 @@ class SambungKataSolver:
                     prio = 3
                 return (is_wl, prio, l)
             jebakan_custom.sort(key=sort_key_custom)
-        kata_biasa.sort(key=sort_key)
 
         hasil = []
-
-        list_custom = []
-        for w, rule in jebakan_custom:
+        for w, rule in jebakan_custom[:limit]:
             sfx = rule["suffix"].upper()
-            list_custom.append({
+            hasil.append({
                 "kata": w,
                 "tipe": "CUSTOM_TRAP",
                 "suffix": sfx,
                 "color": rule.get("color", "#cba6f7"),
                 "deskripsi": sfx,
-                "is_whitelisted": (w in self.whitelisted_words)
+                "is_whitelisted": (w in wl_set)
             })
 
-        list_biasa = []
-        for w in kata_biasa:
+        remaining = limit - len(hasil)
+        if remaining > 0 and kata_biasa:
+            kata_biasa.sort(key=sort_key)
             if mode_brutal:
                 desc = "Kata Brutal"
             elif mode_santai:
                 desc = "Kata Santai"
             else:
                 desc = "Kata Normal"
-            list_biasa.append({
-                "kata": w,
-                "tipe": "BIASA",
-                "deskripsi": desc,
-                "is_whitelisted": (w in self.whitelisted_words)
-            })
+            for w in kata_biasa[:remaining]:
+                hasil.append({
+                    "kata": w,
+                    "tipe": "BIASA",
+                    "deskripsi": desc,
+                    "is_whitelisted": (w in wl_set)
+                })
 
-        # TIER 0: Pure Custom Traps
-        hasil.extend(list_custom)
-
-        # TIER 1: Kata Biasa (Normal / Santai / Brutal)
-        hasil.extend(list_biasa)
-
-        return hasil[:limit]
+        return hasil
 
 
     def search_dictionary(

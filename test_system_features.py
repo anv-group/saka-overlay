@@ -530,6 +530,109 @@ class TestNonGitHttpsUpdater(unittest.TestCase):
                 self.assertFalse(res["success"])
                 self.assertIn("rate limit", res["error"].lower())
 
+    def test_ocr_g_vs_q_disambiguation_and_768p_scaling(self):
+        import cv2
+        import numpy as np
+        from ocr_engine import OCREngine
+
+        eng = OCREngine()
+        if eng.engine is not None:
+            self.assertFalse(eng.engine.use_angle_cls)
+
+        for rel_path, expected in [
+            ("sample/1/G.png", "G"),
+            ("sample/1/Q.png", "Q"),
+            ("sample/1/O.png", "O"),
+            ("sample/2/CI.png", "CI"),
+            ("sample/2/NG.png", "NG"),
+            ("sample/3/ING.png", "ING"),
+            ("sample/tidak_dikenali_corrected/GAL.png", "GAL"),
+            ("sample/tidak_dikenali_corrected/GOH.png", "GOH"),
+        ]:
+            img = cv2.imread(os.path.join(os.path.dirname(__file__), rel_path.replace("/", os.sep)))
+            self.assertIsNotNone(img, rel_path)
+            for scale in (1.0, 0.71, 0.65, 0.60):
+                scaled = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1.0 else img
+                res = eng.recognize_game_prompt(scaled, auto_save=False)
+                self.assertEqual(res["text"], expected, f"{rel_path} @ {scale}x -> {res}")
+
+        # Pastikan cache kotak RapidOCR aktif saat hanya latar luar kotak putih yang berubah
+        oxo = cv2.imread(os.path.join(os.path.dirname(__file__), "sample", "tidak_dikenali_corrected", "OXO.png"))
+        self.assertIsNotNone(oxo)
+        r1 = eng.recognize_game_prompt(oxo, auto_save=False)
+        self.assertEqual(r1["text"], "OXO")
+        oxo_bg_changed = oxo.copy()
+        oxo_bg_changed[:, :4] = 0
+        oxo_bg_changed[:, -4:] = 255
+        with mock.patch.object(eng, "_run_rapidocr_robust", wraps=eng._run_rapidocr_robust) as spy_rapid:
+            r2 = eng.recognize_game_prompt(oxo_bg_changed, auto_save=False)
+            self.assertEqual(r2["text"], "OXO")
+            self.assertEqual(spy_rapid.call_count, 0)
+
+        # Pastikan frame kosong seragam tidak memanggil RapidOCR
+        blank = np.full((86, 171, 3), 95, dtype=np.uint8)
+        with mock.patch.object(eng, "_run_rapidocr_robust") as spy_empty:
+            r_blank = eng.recognize_game_prompt(blank, auto_save=False)
+            self.assertEqual(r_blank["text"], "")
+            self.assertEqual(spy_empty.call_count, 0)
+
+    def test_scan_worker_deduplicates_unchanged_results(self):
+        from app_qt import ScanWorker
+
+        class FakeOCR:
+            def __init__(self):
+                self.calls = 0
+
+            def scan_once(self):
+                self.calls += 1
+                if self.calls <= 3:
+                    return {"text": "GO", "confidence": 0.96, "is_low_confidence": False, "alternatives": []}
+                return {"text": "GA", "confidence": 0.95, "is_low_confidence": False, "alternatives": []}
+
+        fake_ocr = FakeOCR()
+        emitted = []
+        worker = ScanWorker(fake_ocr, lambda: 0.005)
+        worker.result_ready.connect(lambda d: emitted.append(d["text"]))
+
+        def _stop_after_4():
+            # Hentikan worker segera setelah minimal 4 panggilan scan_once
+            if fake_ocr.calls >= 4:
+                worker.running = False
+
+        # Jalankan synchronous check via monkeypatch sleep ringan
+        orig_scan = fake_ocr.scan_once
+        def _wrapped_scan():
+            res = orig_scan()
+            _stop_after_4()
+            return res
+        fake_ocr.scan_once = _wrapped_scan
+
+        worker.run()
+        self.assertEqual(emitted, ["GO", "GA"])
+
+    def test_frozen_path_helpers_and_updater_disabled(self):
+        import sys
+        import config as cfg
+
+        # Mode source normal
+        self.assertFalse(cfg.is_frozen())
+        self.assertEqual(cfg.get_app_dir(), cfg.get_resource_dir())
+
+        # Simulasi mode frozen PyInstaller (--onedir)
+        with mock.patch.object(sys, "frozen", True, create=True), \
+             mock.patch.object(sys, "_MEIPASS", r"C:\Apps\SAKA\_internal", create=True), \
+             mock.patch.object(sys, "executable", r"C:\Apps\SAKA\SAKA-Overlay.exe"):
+            self.assertTrue(cfg.is_frozen())
+            self.assertEqual(cfg.get_app_dir(), r"C:\Apps\SAKA")
+            self.assertEqual(cfg.get_resource_dir(), r"C:\Apps\SAKA\_internal")
+
+        # Pastikan background update & UI update dinonaktifkan saat frozen
+        with mock.patch("app_qt.is_frozen", return_value=True):
+            dummy = mock.MagicMock()
+            dummy._update_check_in_progress = False
+            SambungKataQtApp.check_updates_background(dummy)
+            dummy.updater.check_for_updates.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
