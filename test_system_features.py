@@ -533,41 +533,61 @@ class TestNonGitHttpsUpdater(unittest.TestCase):
     def test_ocr_g_vs_q_disambiguation_and_768p_scaling(self):
         import cv2
         import numpy as np
+        from PIL import Image, ImageDraw, ImageFont
         from ocr_engine import OCREngine
 
         eng = OCREngine()
         if eng.engine is not None:
             self.assertFalse(eng.engine.use_angle_cls)
 
-        for rel_path, expected in [
-            ("sample/1/G.png", "G"),
-            ("sample/1/Q.png", "Q"),
-            ("sample/1/O.png", "O"),
-            ("sample/2/CI.png", "CI"),
-            ("sample/2/NG.png", "NG"),
-            ("sample/3/ING.png", "ING"),
-            ("sample/tidak_dikenali_corrected/GAL.png", "GAL"),
-            ("sample/tidak_dikenali_corrected/GOH.png", "GOH"),
-        ]:
-            img = cv2.imread(os.path.join(os.path.dirname(__file__), rel_path.replace("/", os.sep)))
-            self.assertIsNotNone(img, rel_path)
-            for scale in (1.0, 0.71, 0.65, 0.60):
-                scaled = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1.0 else img
-                res = eng.recognize_game_prompt(scaled, auto_save=False)
-                self.assertEqual(res["text"], expected, f"{rel_path} @ {scale}x -> {res}")
+        # Uji disambiguasi G/Q/O/C pada font sistem (selalu jalan meski tanpa folder sample/)
+        for fp in [r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\segoeuib.ttf"]:
+            if not os.path.exists(fp):
+                continue
+            font = ImageFont.truetype(fp, 24)
+            for ch in ["G", "Q", "O", "C"]:
+                canvas = Image.new("L", (50, 50), 0)
+                d = ImageDraw.Draw(canvas)
+                bbox = d.textbbox((0, 0), ch, font=font)
+                d.text((10 - bbox[0], 10 - bbox[1]), ch, fill=255, font=font)
+                arr = np.array(canvas)
+                ty, tx = np.where(arr > 0)
+                crop = arr[ty.min():ty.max() + 1, tx.min():tx.max() + 1]
+                got, conf, _ = eng._match_single_crop(crop, crop.shape[1])
+                self.assertEqual(got, ch, f"{fp} ch={ch}: got={got} ({conf:.2f})")
 
-        # Pastikan cache kotak RapidOCR aktif saat hanya latar luar kotak putih yang berubah
-        oxo = cv2.imread(os.path.join(os.path.dirname(__file__), "sample", "tidak_dikenali_corrected", "OXO.png"))
-        self.assertIsNotNone(oxo)
-        r1 = eng.recognize_game_prompt(oxo, auto_save=False)
-        self.assertEqual(r1["text"], "OXO")
-        oxo_bg_changed = oxo.copy()
-        oxo_bg_changed[:, :4] = 0
-        oxo_bg_changed[:, -4:] = 255
-        with mock.patch.object(eng, "_run_rapidocr_robust", wraps=eng._run_rapidocr_robust) as spy_rapid:
-            r2 = eng.recognize_game_prompt(oxo_bg_changed, auto_save=False)
-            self.assertEqual(r2["text"], "OXO")
-            self.assertEqual(spy_rapid.call_count, 0)
+        # Uji sampel nyata jika folder sample/ tersedia secara lokal
+        sample_g = os.path.join(os.path.dirname(__file__), "sample", "1", "G.png")
+        if os.path.exists(sample_g):
+            for rel_path, expected in [
+                ("sample/1/G.png", "G"),
+                ("sample/1/Q.png", "Q"),
+                ("sample/1/O.png", "O"),
+                ("sample/2/CI.png", "CI"),
+                ("sample/2/NG.png", "NG"),
+                ("sample/3/ING.png", "ING"),
+                ("sample/tidak_dikenali_corrected/GAL.png", "GAL"),
+                ("sample/tidak_dikenali_corrected/GOH.png", "GOH"),
+            ]:
+                img = cv2.imread(os.path.join(os.path.dirname(__file__), rel_path.replace("/", os.sep)))
+                self.assertIsNotNone(img, rel_path)
+                for scale in (1.0, 0.71, 0.65, 0.60):
+                    scaled = cv2.resize(img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1.0 else img
+                    res = eng.recognize_game_prompt(scaled, auto_save=False)
+                    self.assertEqual(res["text"], expected, f"{rel_path} @ {scale}x -> {res}")
+
+            # Pastikan cache kotak RapidOCR aktif saat hanya latar luar kotak putih yang berubah
+            oxo = cv2.imread(os.path.join(os.path.dirname(__file__), "sample", "tidak_dikenali_corrected", "OXO.png"))
+            self.assertIsNotNone(oxo)
+            r1 = eng.recognize_game_prompt(oxo, auto_save=False)
+            self.assertEqual(r1["text"], "OXO")
+            oxo_bg_changed = oxo.copy()
+            oxo_bg_changed[:, :4] = 0
+            oxo_bg_changed[:, -4:] = 255
+            with mock.patch.object(eng, "_run_rapidocr_robust", wraps=eng._run_rapidocr_robust) as spy_rapid:
+                r2 = eng.recognize_game_prompt(oxo_bg_changed, auto_save=False)
+                self.assertEqual(r2["text"], "OXO")
+                self.assertEqual(spy_rapid.call_count, 0)
 
         # Pastikan frame kosong seragam tidak memanggil RapidOCR
         blank = np.full((86, 171, 3), 95, dtype=np.uint8)
