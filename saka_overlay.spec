@@ -91,7 +91,6 @@ _DROP_BIN_SUBSTRINGS = (
     "sqldrivers",
     "qmltooling",
     "pyside6/translations",
-    "ch_ppocr_mobile_v2.0_cls_infer.onnx",
     "imageformats/qtiff",
     "imageformats/qwebp",
     "imageformats/qgif",
